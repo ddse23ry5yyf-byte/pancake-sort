@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Pancake Sort">
+  <meta name="theme-color" content="#0a0a0f">
+  <link rel="manifest" href="data:application/json,{
+    "name": "Pancake Sort Simulator",
+    "short_name": "Pancake Sort",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#0a0a0f",
+    "theme_color": "#0a0a0f",
+    "icons": [{"src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🥞</text></svg>", "sizes": "any", "type": "image/svg+xml"}]
+  }">
+  <title>Pancake Sort Simulator</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body, #root { height: 100%; background: #0a0a0f; }
+    body { overscroll-behavior: none; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script type="text/babel">
+    const { useState, useCallback, useEffect } = React;
+
+
+const COLORS = [
+  "#ff6b6b","#ff9f43","#ffd32a","#0be881","#17c0eb","#7d5fff","#ef5777",
+  "#ff6b9d","#c56cf0","#3ae374"
+];
+
+// ========== ユーティリティ ==========
+function shuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+function makeStack(n) { return Array.from({length: n}, (_, i) => i + 1); }
+function isSolved(stack) { return stack.every((v, i) => v === i + 1); }
+function isSolvedBurnt(stack) { return stack.every((v, i) => v === -(i + 1)); }
+function flip(stack, k) { return [...stack.slice(0, k).reverse(), ...stack.slice(k)]; }
+function flipBurnt(stack, k) { return [...stack.slice(0, k).reverse().map(x => -x), ...stack.slice(k)]; }
+
+function getAllowedKs(n, flipRule) {
+  if (flipRule === "free") return Array.from({length: n}, (_, i) => i + 1);
+  if (flipRule === "3plus") return Array.from({length: n - 2}, (_, i) => i + 3);
+  if (flipRule === "4plus") return Array.from({length: n - 3}, (_, i) => i + 4);
+  return Array.from({length: n}, (_, i) => i + 1);
+}
+
+// ========== BFS ==========
+// 双方向BFSで最小手数を高速計算
+function bfsMinMoves(stack, ks, burnt) {
+  const n = stack.length;
+  const goalArr = burnt ? Array.from({length:n},(_,i)=>-(i+1)) : Array.from({length:n},(_,i)=>i+1);
+  const goalKey = JSON.stringify(goalArr);
+  const startKey = JSON.stringify(stack);
+  if (startKey === goalKey) return 0;
+
+  const front = new Map([[startKey, 0]]);
+  const back = new Map([[goalKey, 0]]);
+  const frontQ = [stack];
+  const backQ = [goalArr];
+  let best = Infinity;
+
+  while (frontQ.length > 0 || backQ.length > 0) {
+    // 前向き展開
+    if (frontQ.length > 0) {
+      const s = frontQ.shift();
+      const d = front.get(JSON.stringify(s));
+      if (d >= best) { frontQ.length = 0; } else {
+        for (const k of ks) {
+          const ns = burnt ? flipBurnt(s, k) : flip(s, k);
+          const key = JSON.stringify(ns);
+          if (!front.has(key)) {
+            front.set(key, d + 1);
+            frontQ.push(ns);
+          }
+          if (back.has(key)) best = Math.min(best, front.get(key) + back.get(key));
+        }
+      }
+    }
+    // 後ろ向き展開
+    if (backQ.length > 0) {
+      const s = backQ.shift();
+      const d = back.get(JSON.stringify(s));
+      if (d >= best) { backQ.length = 0; } else {
+        for (const k of ks) {
+          const ns = burnt ? flipBurnt(s, k) : flip(s, k);
+          const key = JSON.stringify(ns);
+          if (!back.has(key)) {
+            back.set(key, d + 1);
+            backQ.push(ns);
+          }
+          if (front.has(key)) best = Math.min(best, front.get(key) + back.get(key));
+        }
+      }
+    }
+    if (best < Infinity && frontQ.length === 0 && backQ.length === 0) break;
+  }
+  return best === Infinity ? -1 : best;
+}
+
+// 最適な次の一手を返す
+// goalから逆BFSして距離マップを構築→最適次手を返す（キャッシュ付き）
+const _distMapCache = new Map();
+function getDistMapFromGoal(ks, burnt, n) {
+  const cacheKey = JSON.stringify({ks, burnt, n});
+  if (_distMapCache.has(cacheKey)) return _distMapCache.get(cacheKey);
+  const goalArr = burnt ? Array.from({length:n},(_,i)=>-(i+1)) : Array.from({length:n},(_,i)=>i+1);
+  const goal = JSON.stringify(goalArr);
+  const visited = new Map([[goal, 0]]);
+  const q = [goalArr];
+  while (q.length > 0) {
+    const s = q.shift();
+    const d = visited.get(JSON.stringify(s));
+    if (d > 60) continue;
+    for (const k of ks) {
+      const ns = burnt ? flipBurnt(s, k) : flip(s, k);
+      const key = JSON.stringify(ns);
+      if (!visited.has(key)) { visited.set(key, d + 1); q.push(ns); }
+    }
+  }
+  _distMapCache.set(cacheKey, visited);
+  return visited;
+}
+
+function getBestNextMove(stack, ks, burnt) {
+  const n = stack.length;
+  const curKey = JSON.stringify(stack);
+  const visited = getDistMapFromGoal(ks, burnt, n);
+  if (!visited.has(curKey)) return null;
+  const curDist = visited.get(curKey);
+  if (curDist === 0) return null;
+  for (const k of ks) {
+    const ns = burnt ? flipBurnt(stack, k) : flip(stack, k);
+    const key = JSON.stringify(ns);
+    if (visited.has(key) && visited.get(key) === curDist - 1) return k;
+  }
+  return null;
+}
+
+// 数字指定モードBFS
+function bfsByNums(stack, selectedNums, burnt) {
+  const n = stack.length;
+  const goal = JSON.stringify(burnt ? Array.from({length:n},(_,i)=>-(i+1)) : Array.from({length:n},(_,i)=>i+1));
+  const start = JSON.stringify(stack);
+  if (start === goal) return 0;
+  const visited = new Map([[start, 0]]);
+  const q = [[stack, 0]];
+  while (q.length > 0) {
+    const [s, d] = q.shift();
+    if (d > 60) continue;
+    for (const num of selectedNums) {
+      const k = s.findIndex(v => Math.abs(v) === num) + 1;
+      if (k === 0) continue;
+      const ns = burnt ? flipBurnt(s, k) : flip(s, k);
+      const key = JSON.stringify(ns);
+      if (key === goal) return d + 1;
+      if (!visited.has(key)) { visited.set(key, d + 1); q.push([ns, d + 1]); }
+    }
+  }
+  return -1;
+}
+
+function getBestNextMoveByNums(stack, selectedNums, burnt) {
+  const n = stack.length;
+  const goal = JSON.stringify(burnt ? Array.from({length:n},(_,i)=>-(i+1)) : Array.from({length:n},(_,i)=>i+1));
+  const curKey = JSON.stringify(stack);
+  if (curKey === goal) return null;
+  // BFS from goal (reverse)
+  const visited = new Map([[goal, 0]]);
+  const q = [JSON.parse(goal)];
+  while (q.length > 0) {
+    const s = q.shift();
+    const d = visited.get(JSON.stringify(s));
+    if (d > 60) continue;
+    // reverse: from any state, selectedNums determine k by current position
+    for (const num of selectedNums) {
+      const k = s.findIndex(v => Math.abs(v) === num) + 1;
+      if (k === 0) continue;
+      const ns = burnt ? flipBurnt(s, k) : flip(s, k);
+      const key = JSON.stringify(ns);
+      if (!visited.has(key)) { visited.set(key, d + 1); q.push(ns); }
+    }
+  }
+  if (!visited.has(curKey)) return null;
+  const curDist = visited.get(curKey);
+  for (const num of selectedNums) {
+    const k = stack.findIndex(v => Math.abs(v) === num) + 1;
+    if (k === 0) continue;
+    const ns = burnt ? flipBurnt(stack, k) : flip(stack, k);
+    const key = JSON.stringify(ns);
+    if (visited.has(key) && visited.get(key) === curDist - 1) return num; // return num (not k)
+  }
+  return null;
+}
+
+function buildDistMap(initialStack, nums, burnt) {
+  const n = initialStack.length;
+  const goal = JSON.stringify(burnt ? Array.from({length:n},(_,i)=>-(i+1)) : Array.from({length:n},(_,i)=>i+1));
+  const visited = new Map([[goal, 0]]);
+  const q = [JSON.parse(goal)];
+  while (q.length > 0) {
+    const s = q.shift();
+    const d = visited.get(JSON.stringify(s));
+    if (d > 50) continue;
+    for (const num of nums) {
+      const k = s.findIndex(v => Math.abs(v) === num) + 1;
+      if (k === 0) continue;
+      const ns = burnt ? flipBurnt(s, k) : flip(s, k);
+      const key = JSON.stringify(ns);
+      if (!visited.has(key)) { visited.set(key, d + 1); q.push(ns); }
+    }
+  }
+  return visited;
+}
+
+function findBestNums(stack, selCount, burnt) {
+  const n = stack.length;
+  const nums = Array.from({length: n}, (_, i) => i + 1);
+  let bestOrder = null, bestMoves = 9999;
+
+  function eachCombo(start, chosen) {
+    if (chosen.length === selCount) {
+      const distMap = buildDistMap(stack, chosen, burnt);
+      const order = [];
+      function dfs(remaining, curStack) {
+        const key = JSON.stringify(curStack);
+        if (remaining.length === 0) {
+          const m = distMap.get(key);
+          if (m !== undefined && m < bestMoves) {
+            bestMoves = m;
+            bestOrder = [...order];
+          }
+          return;
+        }
+        for (let i = 0; i < remaining.length; i++) {
+          const num = remaining[i];
+          const k = curStack.findIndex(v => Math.abs(v) === num) + 1;
+          const ns = burnt ? flipBurnt(curStack, k) : flip(curStack, k);
+          const nsKey = JSON.stringify(ns);
+          const d = distMap.get(nsKey);
+          if (remaining.length === 1) {
+            if (d !== undefined && d < bestMoves) {
+              order.push(num);
+              dfs([], ns);
+              order.pop();
+            }
+          } else {
+            order.push(num);
+            dfs([...remaining.slice(0,i), ...remaining.slice(i+1)], ns);
+            order.pop();
+          }
+        }
+      }
+      dfs([...chosen], stack);
+      return;
+    }
+    for (let i = start; i < nums.length; i++) {
+      chosen.push(nums[i]);
+      eachCombo(i + 1, chosen);
+      chosen.pop();
+    }
+  }
+  eachCombo(0, []);
+  return { numbers: bestOrder, moves: bestMoves };
+}
+
+// ========== セットアップ画面 ==========
+function SetupPanel({ onStart }) {
+  const [pancakeCount, setPancakeCount] = useState(7);
+  const [burnt, setBurnt] = useState(false);
+  const [mode, setMode] = useState("selection");
+  const [flipRule, setFlipRule] = useState("free");
+  const [selCount, setSelCount] = useState(5);
+  const [customStack, setCustomStack] = useState(null);
+  const [dragging, setDragging] = useState(null);
+  const [assistMode, setAssistMode] = useState(true);
+  const [minDifficulty, setMinDifficulty] = useState(3);
+  const [error, setError] = useState("");
+
+  const stack = customStack || makeStack(pancakeCount);
+
+  useEffect(() => {
+    setCustomStack(null);
+    setSelCount(Math.min(selCount, pancakeCount - 1));
+  }, [pancakeCount]);
+
+  const handleShuffle = () => {
+    const ks = getAllowedKs(pancakeCount, flipRule);
+    let attempts = 0;
+    let s;
+    do {
+      s = shuffle(makeStack(pancakeCount));
+      if (burnt) s = s.map(v => Math.random() > 0.5 ? v : -v);
+      attempts++;
+    } while (attempts < 200 && bfsMinMoves(s, ks, burnt) < minDifficulty);
+    setCustomStack(s);
+    setError("");
+  };
+
+  const handleDragStart = (i) => setDragging(i);
+  const handleDragOver = (e, i) => {
+    e.preventDefault();
+    if (dragging === null || dragging === i) return;
+    const next = [...stack];
+    const [removed] = next.splice(dragging, 1);
+    next.splice(i, 0, removed);
+    setCustomStack(next);
+    setDragging(i);
+  };
+  const handleDragEnd = () => setDragging(null);
+  const toggleBurntAt = (i) => {
+    const next = [...stack]; next[i] = -next[i]; setCustomStack(next);
+  };
+
+  const handleStart = () => {
+    const solved = burnt ? isSolvedBurnt(stack) : isSolved(stack);
+    if (solved) { setError("すでに整列済みです！"); return; }
+    const ks = getAllowedKs(pancakeCount, flipRule);
+    const m = bfsMinMoves(stack, ks, burnt);
+    if (m >= 0 && m < minDifficulty) {
+      setError(`最小手数が手です。手以上の配置にしてください（SHUFFLEを試してください）`);
+      return;
+    }
+    setError("");
+    onStart({ pancakeCount, burnt, mode, flipRule, selCount, stack: [...stack], assistMode, minDifficulty });
+  };
+
+  const flipRules = [
+    { key: "free", label: "制約なし", desc: "2枚以上" },
+    { key: "3plus", label: "3枚以上", desc: "3枚〜n枚" },
+    { key: "4plus", label: "4枚以上", desc: "4枚〜n枚" },
+  ];
+
+  return (
+    <div style={{ minHeight:"100vh", background:"#0a0a0f", display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", fontFamily:"'Courier New',monospace", padding:"20px", position:"relative", overflow:"hidden" }}>
+      <div style={{ position:"absolute", inset:0, backgroundImage:"linear-gradient(rgba(255,255,255,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,0.03) 1px,transparent 1px)", backgroundSize:"40px 40px", pointerEvents:"none" }} />
+
+      <div style={{ textAlign:"center", marginBottom:"24px", zIndex:1 }}>
+        <h1 style={{ fontSize:"26px", fontWeight:"900", letterSpacing:"6px", color:"#fff", margin:0, textShadow:"0 0 30px rgba(255,255,255,0.3)" }}>PANCAKE SORT</h1>
+        <p style={{ color:"#444", fontSize:"11px", letterSpacing:"4px", margin:"6px 0 0" }}>SIMULATOR SETUP</p>
+      </div>
+
+      <div style={{ zIndex:1, width:"100%", maxWidth:"420px", display:"flex", flexDirection:"column", gap:"18px" }}>
+
+        {/* 枚数 */}
+        <div>
+          <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555", marginBottom:"7px" }}>PANCAKE COUNT</div>
+          <div style={{ display:"flex", gap:"5px" }}>
+            {[4,5,6,7,8,9,10].map(n => (
+              <div key={n} onClick={() => setPancakeCount(n)} style={{ flex:1, padding:"7px 0", textAlign:"center", border:`1px solid ${pancakeCount===n?"#ff9f43":"#333"}`, borderRadius:"4px", cursor:"pointer", color:pancakeCount===n?"#ff9f43":"#555", fontSize:"13px", fontWeight:"900", background:pancakeCount===n?"rgba(255,159,67,0.1)":"transparent", transition:"all 0.2s" }}>{n}</div>
+            ))}
+          </div>
+        </div>
+
+        {/* 焦げ */}
+        <div>
+          <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555", marginBottom:"7px" }}>VARIANT</div>
+          <div style={{ display:"flex", gap:"8px" }}>
+            {[{key:false,label:"通常",desc:"順番のみ"},{key:true,label:"🔥 焦げ",desc:"順番＋表裏"}].map(v => (
+              <div key={String(v.key)} onClick={() => setBurnt(v.key)} style={{ flex:1, padding:"9px", border:`1px solid ${burnt===v.key?"#ff6b6b":"#333"}`, borderRadius:"4px", cursor:"pointer", background:burnt===v.key?"rgba(255,107,107,0.08)":"transparent", transition:"all 0.2s" }}>
+                <div style={{ fontSize:"11px", color:burnt===v.key?"#ff6b6b":"#555", marginBottom:"2px" }}>{v.label}</div>
+                <div style={{ fontSize:"9px", color:"#444" }}>{v.desc}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* フリップルール */}
+        <div>
+          <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555", marginBottom:"7px" }}>FLIP RULE</div>
+          <div style={{ display:"flex", gap:"6px" }}>
+            {flipRules.map(r => (
+              <div key={r.key} onClick={() => setFlipRule(r.key)} style={{ flex:1, padding:"9px", border:`1px solid ${flipRule===r.key?"#0be881":"#333"}`, borderRadius:"4px", cursor:"pointer", background:flipRule===r.key?"rgba(11,232,129,0.07)":"transparent", transition:"all 0.2s" }}>
+                <div style={{ fontSize:"10px", color:flipRule===r.key?"#0be881":"#555", marginBottom:"2px", letterSpacing:"1px" }}>{r.label}</div>
+                <div style={{ fontSize:"9px", color:"#444" }}>{r.desc}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* モード */}
+        <div>
+          <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555", marginBottom:"7px" }}>MODE</div>
+          <div style={{ display:"flex", gap:"8px" }}>
+            {[{key:"selection",label:"数字選択",desc:"N枚を光らせる"},{key:"free",label:"自由",desc:"全部操作可"}].map(m => (
+              <div key={m.key} onClick={() => setMode(m.key)} style={{ flex:1, padding:"9px", border:`1px solid ${mode===m.key?"#fff":"#333"}`, borderRadius:"4px", cursor:"pointer", background:mode===m.key?"rgba(255,255,255,0.05)":"transparent", transition:"all 0.2s" }}>
+                <div style={{ fontSize:"11px", color:mode===m.key?"#fff":"#555", marginBottom:"2px" }}>{m.label}</div>
+                <div style={{ fontSize:"9px", color:"#444" }}>{m.desc}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 選択枚数 */}
+        {mode === "selection" && (
+          <div>
+            <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555", marginBottom:"7px" }}>選択枚数: <span style={{ color:"#7d5fff" }}>{selCount}</span></div>
+            <div style={{ display:"flex", gap:"5px", flexWrap:"wrap" }}>
+              {Array.from({length: pancakeCount - 2}, (_, i) => i + 3).map(n => (
+                <div key={n} onClick={() => setSelCount(n)} style={{ padding:"6px 10px", border:`1px solid ${selCount===n?"#7d5fff":"#333"}`, borderRadius:"4px", cursor:"pointer", color:selCount===n?"#7d5fff":"#555", fontSize:"13px", fontWeight:"900", background:selCount===n?"rgba(125,95,255,0.1)":"transparent", transition:"all 0.2s" }}>{n}</div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* アシスト */}
+        <div>
+          <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555", marginBottom:"7px" }}>ASSIST MODE</div>
+          <div onClick={() => setAssistMode(a => !a)} style={{ padding:"10px 14px", border:`1px solid ${assistMode?"#ffd32a":"#333"}`, borderRadius:"4px", cursor:"pointer", background:assistMode?"rgba(255,211,42,0.07)":"transparent", display:"flex", alignItems:"center", justifyContent:"space-between", transition:"all 0.2s" }}>
+            <div>
+              <div style={{ fontSize:"11px", color:assistMode?"#ffd32a":"#555", marginBottom:"2px" }}>最小手数アシスト {assistMode?"ON":"OFF"}</div>
+              <div style={{ fontSize:"9px", color:"#444" }}>次に操作すべきパンケーキをハイライト</div>
+            </div>
+            <div style={{ width:"32px", height:"18px", borderRadius:"9px", background:assistMode?"#ffd32a":"#333", position:"relative", transition:"all 0.3s" }}>
+              <div style={{ width:"14px", height:"14px", borderRadius:"50%", background:"#fff", position:"absolute", top:"2px", left:assistMode?"16px":"2px", transition:"all 0.3s" }} />
+            </div>
+          </div>
+        </div>
+
+        {/* 難易度下限 */}
+        <div>
+          <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555", marginBottom:"7px" }}>最小手数の下限: <span style={{ color:"#ef5777" }}>{minDifficulty}手以上</span></div>
+          <div style={{ display:"flex", gap:"5px" }}>
+            {[1,2,3,4,5,6,7,8].map(n => (
+              <div key={n} onClick={() => setMinDifficulty(n)} style={{ flex:1, padding:"6px 0", textAlign:"center", border:`1px solid ${minDifficulty===n?"#ef5777":"#333"}`, borderRadius:"4px", cursor:"pointer", color:minDifficulty===n?"#ef5777":"#555", fontSize:"12px", fontWeight:"900", background:minDifficulty===n?"rgba(239,87,119,0.1)":"transparent", transition:"all 0.2s" }}>{n}</div>
+            ))}
+          </div>
+        </div>
+
+        {/* 初期配置 */}
+        <div>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:"7px" }}>
+            <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555" }}>INITIAL ORDER {burnt && <span style={{ color:"#ff6b6b66", fontSize:"9px" }}>（クリックで表裏）</span>}</div>
+            <button onClick={handleShuffle} style={{ padding:"3px 8px", background:"transparent", border:"1px solid #444", color:"#888", fontSize:"9px", letterSpacing:"2px", cursor:"pointer", borderRadius:"2px" }}>SHUFFLE</button>
+          </div>
+          <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:"4px" }}>
+            {stack.map((val, i) => {
+              const num = Math.abs(val);
+              const burntUp = val > 0;
+              const color = COLORS[num-1] || "#888";
+              const maxW = Math.min(50 + num * 20, 340);
+              return (
+                <div key={i} draggable onDragStart={() => handleDragStart(i)} onDragOver={e => handleDragOver(e,i)} onDragEnd={handleDragEnd} onClick={() => burnt && toggleBurntAt(i)} style={{ width:`${maxW}px`, height:"30px", borderRadius: burnt?"8px":"15px", background:burntUp?`${color}22`:`${color}55`, border:`1px solid ${color}${burntUp?"44":"99"}`, display:"flex", alignItems:"center", justifyContent:"center", cursor:burnt?"pointer":"grab", userSelect:"none", fontSize:"12px", fontWeight:"900", color:"#fff", opacity:dragging===i?0.5:1, position:"relative", transition:"all 0.15s" }}>
+                  {num}
+                  {burnt && <span style={{ position:"absolute", right:"7px", fontSize:"10px", opacity:0.7 }}>{burntUp?"🔥":"✓"}</span>}
+                </div>
+              );
+            })}
+          </div>
+          {burnt && <div style={{ textAlign:"center", marginTop:"5px", fontSize:"9px", color:"#333" }}>🔥=焦げ面上(NG) ✓=焦げ面下(OK)</div>}
+        </div>
+
+        {error && <div style={{ color:"#ff6b6b", fontSize:"11px", textAlign:"center" }}>{error}</div>}
+
+        <button onClick={handleStart} style={{ padding:"13px", background:"transparent", border:"1px solid #fff", color:"#fff", fontSize:"12px", letterSpacing:"4px", cursor:"pointer", borderRadius:"2px" }}>START</button>
+      </div>
+    </div>
+  );
+}
+
+// ========== ゲーム画面 ==========
+function GamePanel({ config, onBack }) {
+  const { pancakeCount, burnt, mode, flipRule, selCount, assistMode: initAssist } = config;
+  const allowedKs = getAllowedKs(pancakeCount, flipRule);
+
+  const [phase, setPhase] = useState(mode === "free" ? "play" : "select");
+  const [stack, setStack] = useState([...config.stack]);
+  const [selectedNums, setSelectedNums] = useState([]);
+  const [moves, setMoves] = useState(0);
+  const [flipping, setFlipping] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [isStuck, setIsStuck] = useState(false);
+  const [minFree, setMinFree] = useState(null);
+  const [minSel, setMinSel] = useState(null);
+  const [hint, setHint] = useState(null);
+  const [showHint, setShowHint] = useState(false);
+  const [hintLoading, setHintLoading] = useState(false);
+  const [assistOn, setAssistOn] = useState(initAssist);
+  const [assistK, setAssistK] = useState(null); // 自由モード: k / 数字選択: num
+  const [selectHistory, setSelectHistory] = useState([]); // 選択フェーズの履歴
+  const [selectInitialStack, setSelectInitialStack] = useState([...config.stack]); // 選択フェーズ開始時の盤面
+
+  useEffect(() => {
+    setMinFree(null); // 計算中リセット
+    // 少し遅延してUIを先に描画させてからBFS開始
+    const timer = setTimeout(() => {
+      const m = bfsMinMoves(config.stack, allowedKs, burnt);
+      setMinFree(m);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // アシスト計算（distMapキャッシュ活用で高速）
+  useEffect(() => {
+    if (!assistOn || phase !== "play") { setAssistK(null); return; }
+    const timer = setTimeout(() => {
+      if (mode === "free") {
+        const k = getBestNextMove(stack, allowedKs, burnt);
+        setAssistK(k);
+      } else {
+        const num = getBestNextMoveByNums(stack, selectedNums, burnt);
+        setAssistK(num);
+      }
+    }, 30);
+    return () => clearTimeout(timer);
+  }, [stack, phase, assistOn, mode, selectedNums]);
+
+  const handleHint = () => {
+    if (hintLoading) return;
+    if (hint) { setShowHint(h => !h); return; }
+    setHintLoading(true);
+    setTimeout(() => {
+      const r = findBestNums(stack, selCount, burnt);
+      setHint(r); setShowHint(true); setHintLoading(false);
+    }, 50);
+  };
+
+  const handlePancakeClick = useCallback((idx) => {
+    if (flipping !== null) return;
+    const k = idx + 1;
+
+    if (phase === "select") {
+      const num = Math.abs(stack[idx]);
+      if (selectedNums.includes(num)) return;
+      const newSelected = [...selectedNums, num];
+      const newStack = burnt ? flipBurnt(stack, k) : flip(stack, k);
+      setFlipping(k);
+      setTimeout(() => {
+        setSelectHistory(h => [...h, { stack, selectedNums }]);
+        setStack(newStack); setFlipping(null); setSelectedNums(newSelected);
+        if (newSelected.length === selCount) {
+          setTimeout(() => {
+            const solved = burnt ? isSolvedBurnt(newStack) : isSolved(newStack);
+            if (solved) { setPhase("win"); return; }
+            const m = bfsByNums(newStack, newSelected, burnt);
+            setMinSel(m); setIsStuck(m < 0); setPhase("play");
+          }, 300);
+        }
+      }, 400);
+
+    } else if (phase === "play") {
+      const num = Math.abs(stack[idx]);
+      if (mode === "selection" && !selectedNums.includes(num)) return;
+      // flipRule check
+      if (!allowedKs.includes(k)) return;
+      const newStack = burnt ? flipBurnt(stack, k) : flip(stack, k);
+      setFlipping(k);
+      setTimeout(() => {
+        setHistory(h => [...h, stack]);
+        setStack(newStack); setMoves(m => m+1); setFlipping(null);
+        const solved = burnt ? isSolvedBurnt(newStack) : isSolved(newStack);
+        if (solved) setPhase("win");
+      }, 400);
+    }
+  }, [phase, stack, selectedNums, flipping, mode, selCount, burnt, allowedKs]);
+
+  const handleUndoSelect = () => {
+    if (!selectHistory.length || flipping !== null) return;
+    const prev = selectHistory[selectHistory.length - 1];
+    setStack(prev.stack);
+    setSelectedNums(prev.selectedNums);
+    setSelectHistory(h => h.slice(0, -1));
+    setHint(null);
+    setShowHint(false);
+  };
+
+  const handleResetSelect = () => {
+    if (flipping !== null) return;
+    setStack([...selectInitialStack]);
+    setSelectedNums([]);
+    setSelectHistory([]);
+    setHint(null);
+    setShowHint(false);
+    setMinSel(null);
+    setPhase("select");
+    setIsStuck(false);
+  };
+
+  const handleUndo = () => {
+    if (!history.length) return;
+    setStack(history[history.length-1]);
+    setHistory(h => h.slice(0,-1));
+    setMoves(m => m-1);
+  };
+
+  const isClickable = (idx) => {
+    if (flipping !== null) return false;
+    const k = idx + 1;
+    if (phase === "select") return !selectedNums.includes(Math.abs(stack[idx]));
+    if (phase === "play") {
+      if (!allowedKs.includes(k)) return false;
+      if (mode === "selection") return selectedNums.includes(Math.abs(stack[idx]));
+      return true;
+    }
+    return false;
+  };
+
+  const isGlowing = (idx) => mode !== "free" && selectedNums.includes(Math.abs(stack[idx]));
+
+  const isHinted = (idx) => {
+    if (!showHint || !hint?.numbers) return false;
+    return hint.numbers.includes(Math.abs(stack[idx])) && !isGlowing(idx);
+  };
+
+  // アシストハイライト
+  const isAssisted = (idx) => {
+    if (!assistOn || phase !== "play" || assistK === null) return false;
+    if (mode === "free") {
+      return idx + 1 === assistK; // highlight the top pancake of the flip
+    } else {
+      return Math.abs(stack[idx]) === assistK;
+    }
+  };
+
+  const isDisabled = (idx) => {
+    if (phase !== "play") return false;
+    const k = idx + 1;
+    return !allowedKs.includes(k) && mode === "free";
+  };
+
+  const instructionColor = phase === "select" ? "#aaa" : isStuck ? "#ff6b6b" : phase === "play" ? "#7d5fff" : "#0be881";
+  const instruction = phase === "select" ? `光らせる${selCount}枚を選んでください (${selectedNums.length}/${selCount})`
+    : phase === "play" && isStuck ? "⚠️ 詰みですが、そのまま遊べます！"
+    : phase === "play" ? (mode === "free" ? "クリックしてひっくり返す" : "光っているパンケーキをクリック")
+    : "🎉 クリア！";
+
+  const flipRuleLabel = { free:"制約なし", "3plus":"3枚以上", "4plus":"4枚以上" }[flipRule];
+
+  return (
+    <div style={{ minHeight:"100vh", background:"#0a0a0f", display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", fontFamily:"'Courier New',monospace", padding:"20px", position:"relative", overflow:"hidden" }}>
+      <div style={{ position:"absolute", inset:0, backgroundImage:"linear-gradient(rgba(255,255,255,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,0.03) 1px,transparent 1px)", backgroundSize:"40px 40px", pointerEvents:"none" }} />
+
+      {/* Header */}
+      <div style={{ textAlign:"center", marginBottom:"14px", zIndex:1 }}>
+        <h1 style={{ fontSize:"21px", fontWeight:"900", letterSpacing:"5px", color:"#fff", margin:0, textShadow:"0 0 30px rgba(255,255,255,0.3)" }}>{burnt?"🔥 ":""}PANCAKE SORT</h1>
+        <p style={{ color:"#444", fontSize:"9px", letterSpacing:"3px", margin:"4px 0 0" }}>
+          {pancakeCount}枚 · {mode==="free"?"FREE":`SELECT ${selCount}`} · {flipRuleLabel} · {burnt?"焦げあり":"通常"}
+        </p>
+      </div>
+
+      {/* Phase */}
+      <div style={{ display:"flex", gap:"5px", marginBottom:"12px", zIndex:1 }}>
+        {mode==="selection" && <div style={{ padding:"3px 9px", fontSize:"9px", letterSpacing:"2px", border:`1px solid ${phase==="select"?"#fff":"#222"}`, color:phase==="select"?"#fff":"#333", borderRadius:"2px" }}>SELECT {selCount}</div>}
+        <div style={{ padding:"3px 9px", fontSize:"9px", letterSpacing:"2px", border:`1px solid ${phase==="play"?(isStuck?"#ff6b6b":"#7d5fff"):"#222"}`, color:phase==="play"?(isStuck?"#ff6b6b":"#7d5fff"):"#333", borderRadius:"2px" }}>{phase==="play"&&isStuck?"STUCK":"SORT"}</div>
+        <div style={{ padding:"3px 9px", fontSize:"9px", letterSpacing:"2px", border:`1px solid ${phase==="win"?"#0be881":"#222"}`, color:phase==="win"?"#0be881":"#333", borderRadius:"2px" }}>COMPLETE</div>
+      </div>
+
+      {/* Instruction */}
+      <div style={{ marginBottom:"10px", fontSize:"11px", letterSpacing:"2px", zIndex:1, color:instructionColor, textAlign:"center", minHeight:"16px", textShadow:`0 0 8px ${instructionColor}88` }}>{instruction}</div>
+
+      {/* Hint */}
+      {phase==="select" && mode==="selection" && (
+        <div style={{ marginBottom:"10px", zIndex:1, textAlign:"center" }}>
+          <button onClick={handleHint} style={{ padding:"4px 12px", background:"transparent", border:`1px solid ${showHint?"#ffd32a":"#444"}`, color:showHint?"#ffd32a":"#666", fontSize:"9px", letterSpacing:"3px", cursor:"pointer", borderRadius:"2px" }}>
+            {hintLoading?"ANALYZING...":showHint?"HIDE HINT":"HINT"}
+          </button>
+          {showHint && hint && (
+            <div style={{ marginTop:"6px", padding:"7px 12px", border:"1px solid #ffd32a22", borderRadius:"4px", background:"#ffd32a06", display:"inline-block" }}>
+              {hint.numbers ? (
+                <>
+                  <div style={{ color:"#ffd32a88", fontSize:"9px", letterSpacing:"2px", marginBottom:"5px" }}>最適: {hint.moves}手</div>
+                  <div style={{ display:"flex", gap:"4px", justifyContent:"center" }}>
+                    {hint.numbers.map(n => <div key={n} style={{ width:"24px", height:"24px", borderRadius:"50%", background:`${COLORS[n-1]}88`, border:`2px solid ${COLORS[n-1]}`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:"11px", fontWeight:"900", color:"#fff" }}>{n}</div>)}
+                  </div>
+                </>
+              ) : <div style={{ color:"#ff6b6b", fontSize:"10px" }}>解ける組み合わせなし</div>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Assist toggle */}
+      {phase === "play" && (
+        <div style={{ marginBottom:"10px", zIndex:1, display:"flex", alignItems:"center", gap:"8px" }}>
+          <span style={{ fontSize:"9px", color:"#555", letterSpacing:"2px" }}>ASSIST</span>
+          <div onClick={() => setAssistOn(a => !a)} style={{ width:"36px", height:"20px", borderRadius:"10px", background:assistOn?"#ffd32a":"#333", position:"relative", cursor:"pointer", transition:"all 0.3s" }}>
+            <div style={{ width:"16px", height:"16px", borderRadius:"50%", background:"#fff", position:"absolute", top:"2px", left:assistOn?"18px":"2px", transition:"all 0.3s" }} />
+          </div>
+          <span style={{ fontSize:"9px", color:assistOn?"#ffd32a":"#444", letterSpacing:"1px" }}>
+            {assistOn ? (assistK ? `→ ${mode==="free"?`k=${assistK}`:`数字 ${assistK}`}` : "最適解を探索中...") : "OFF"}
+          </span>
+        </div>
+      )}
+
+      {/* Pancake stack */}
+      <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:"5px", zIndex:1, marginBottom:"16px" }}>
+        {stack.map((val, i) => {
+          const num = Math.abs(val);
+          const burntUp = val > 0;
+          const color = COLORS[num-1] || "#888";
+          const glowing = isGlowing(i);
+          const hinted = isHinted(i);
+          const assisted = isAssisted(i);
+          const clickable = isClickable(i);
+          const disabled = isDisabled(i);
+          const maxW = Math.min(pancakeCount * 28 + 40, 340);
+          const width = Math.round(55 + (num / pancakeCount) * maxW);
+          const isFlippingAnim = flipping !== null && i < flipping;
+          const dimmed = mode==="selection" && phase==="play" && !glowing;
+
+          let bg, border, shadow;
+          if (glowing) {
+            bg = `radial-gradient(ellipse at center, ${color}cc, ${color}88)`;
+            border = `2px solid ${color}`;
+            shadow = `0 0 16px ${color}88, 0 0 32px ${color}44`;
+          } else if (assisted) {
+            bg = `radial-gradient(ellipse at center, #ffd32a55, #ffd32a22)`;
+            border = `2px solid #ffd32a`;
+            shadow = `0 0 16px #ffd32a88, 0 0 30px #ffd32a44`;
+          } else if (hinted) {
+            bg = `${color}18`;
+            border = `2px solid #ffd32a44`;
+            shadow = `0 0 8px #ffd32a22`;
+          } else if (disabled) {
+            bg = "rgba(255,255,255,0.02)";
+            border = `2px solid ${color}88`;
+            shadow = "none";
+          } else if (burnt) {
+            bg = burntUp
+              ? `repeating-linear-gradient(45deg,${color}22,${color}22 3px,${color}08 3px,${color}08 6px)`
+              : `${color}44`;
+            border = `2px solid ${color}${burntUp?"44":"88"}`;
+            shadow = "none";
+          } else {
+            bg = "rgba(255,255,255,0.04)";
+            border = `2px solid ${clickable?"rgba(255,255,255,0.35)":"rgba(255,255,255,0.15)"}`;
+            shadow = "none";
+          }
+
+          return (
+            <div key={i} onClick={() => clickable && handlePancakeClick(i)} style={{
+              width:`${width}px`, height:burnt?"44px":"38px",
+              borderRadius:burnt?"10px":"19px",
+              background:bg, border, boxShadow:shadow,
+              display:"flex", alignItems:"center", justifyContent:"center",
+              cursor:clickable?"pointer":"default",
+              transition:"all 0.25s ease",
+              transform:isFlippingAnim?"scaleY(-1)":"scaleY(1)",
+              position:"relative", userSelect:"none",
+              opacity:dimmed?0.55:disabled?0.4:1,
+            }}>
+              <span style={{ fontSize:"15px", fontWeight:"900", color:glowing||assisted?"#fff":hinted?"#ffd32a":"rgba(255,255,255,0.65)", textShadow:glowing?`0 0 8px ${color}`:assisted?"0 0 8px #ffd32a":"none", transition:"all 0.3s" }}>{num}</span>
+              {burnt && <span style={{ position:"absolute", right:"7px", fontSize:"10px", opacity:0.7 }}>{burntUp?"🔥":"✓"}</span>}
+              {(glowing||assisted) && <div style={{ position:"absolute", inset:"-4px", borderRadius:burnt?"14px":"23px", border:`1px solid ${assisted?"#ffd32a44":color+"44"}`, animation:"pulse 2s infinite" }} />}
+              {hinted && !assisted && <div style={{ position:"absolute", inset:"-4px", borderRadius:burnt?"14px":"23px", border:"1px solid #ffd32a22", animation:"pulse 1.5s infinite" }} />}
+              <span style={{ position:"absolute", right:burnt?"-28px":"-22px", fontSize:"9px", color:"rgba(255,255,255,0.15)" }}>{i+1}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Stats */}
+      <div style={{ display:"flex", gap:"18px", marginBottom:"12px", zIndex:1, flexWrap:"wrap", justifyContent:"center" }}>
+        <div style={{ textAlign:"center" }}>
+          <div style={{ fontSize:"20px", fontWeight:"900", color:"#fff" }}>{moves}</div>
+          <div style={{ fontSize:"8px", color:"#444", letterSpacing:"2px" }}>MOVES</div>
+        </div>
+        <div style={{ textAlign:"center" }}>
+          <div style={{ fontSize:"20px", fontWeight:"900", color:"#17c0eb" }}>
+            {minFree === null ? <span style={{ fontSize:"12px", color:"#17c0eb66" }}>...</span> : minFree<0?"?":minFree}
+          </div>
+          <div style={{ fontSize:"8px", color:"#444", letterSpacing:"2px" }}>MIN(自由)</div>
+        </div>
+        {minSel !== null && phase==="play" && (
+          <div style={{ textAlign:"center" }}>
+            <div style={{ fontSize:"20px", fontWeight:"900", color:minSel<0?"#ff6b6b":"#ffd32a" }}>{minSel<0?"詰":minSel}</div>
+            <div style={{ fontSize:"8px", color:"#444", letterSpacing:"2px" }}>MIN(選択)</div>
+          </div>
+        )}
+        {mode==="selection" && selectedNums.length>0 && (
+          <div style={{ textAlign:"center" }}>
+            <div style={{ fontSize:"12px", fontWeight:"900", color:"#fff" }}>{selectedNums.join("·")}</div>
+            <div style={{ fontSize:"8px", color:"#444", letterSpacing:"2px" }}>SELECTED</div>
+          </div>
+        )}
+      </div>
+
+      {/* Buttons */}
+      <div style={{ display:"flex", gap:"8px", zIndex:1 }}>
+        {selectHistory.length > 0 && phase === "select" && (
+          <button onClick={handleUndoSelect} style={{ padding:"7px 12px", background:"transparent", border:"1px solid #7d5fff", color:"#7d5fff", fontSize:"9px", letterSpacing:"2px", cursor:"pointer", borderRadius:"2px" }}>UNDO</button>
+        )}
+        {(phase === "select" && selectHistory.length > 0) || (phase === "play" && isStuck) ? (
+          <button onClick={handleResetSelect} style={{ padding:"7px 12px", background:"transparent", border:"1px solid #ff6b6b", color:"#ff6b6b", fontSize:"9px", letterSpacing:"2px", cursor:"pointer", borderRadius:"2px" }}>RESET SELECT</button>
+        ) : null}
+        {history.length>0 && phase==="play" && (
+          <button onClick={handleUndo} style={{ padding:"7px 12px", background:"transparent", border:"1px solid #333", color:"#888", fontSize:"9px", letterSpacing:"2px", cursor:"pointer", borderRadius:"2px" }}>UNDO</button>
+        )}
+        <button onClick={onBack} style={{ padding:"7px 16px", background:"transparent", border:"1px solid #555", color:"#aaa", fontSize:"9px", letterSpacing:"3px", cursor:"pointer", borderRadius:"2px" }}>SETUP</button>
+      </div>
+
+      {/* Win overlay */}
+      {phase==="win" && (
+        <div style={{ position:"fixed", inset:0, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", background:"rgba(0,0,0,0.9)", zIndex:100, backdropFilter:"blur(4px)" }}>
+          <div style={{ fontSize:"50px", marginBottom:"12px" }}>{burnt?"🔥🥞":"🥞"}</div>
+          <h2 style={{ fontSize:"28px", fontWeight:"900", letterSpacing:"8px", color:"#0be881", textShadow:"0 0 30px #0be881", margin:"0 0 10px" }}>CLEARED</h2>
+          <p style={{ color:"#888", letterSpacing:"2px", fontSize:"12px", margin:"3px 0" }}>MOVES: {moves}</p>
+          {minFree!==null && <p style={{ color:"#17c0eb", letterSpacing:"2px", fontSize:"11px", margin:"3px 0" }}>最小手数（自由）: {minFree}</p>}
+          {minSel!==null && <p style={{ color:"#ffd32a", letterSpacing:"2px", fontSize:"11px", margin:"3px 0" }}>最小手数（選択後）: {minSel<0?"詰み":minSel}</p>}
+          {isStuck && <p style={{ color:"#ff6b6b", letterSpacing:"2px", fontSize:"11px", margin:"3px 0" }}>⚠️ 詰み状態からクリア！</p>}
+          {mode==="selection" && <p style={{ color:"#555", letterSpacing:"2px", fontSize:"10px", margin:"3px 0" }}>NUMBERS: {selectedNums.join(" · ")}</p>}
+          <button onClick={onBack} style={{ marginTop:"16px", padding:"10px 26px", background:"transparent", border:"1px solid #0be881", color:"#0be881", fontSize:"11px", letterSpacing:"4px", cursor:"pointer", borderRadius:"2px" }}>SETUP</button>
+        </div>
+      )}
+
+      <style>{`
+        @keyframes pulse {
+          0%,100%{opacity:0.5;transform:scale(1);}
+          50%{opacity:1;transform:scale(1.02);}
+        }
+      `}</style>
+    </div>
+  );
+}
+
+function App() {
+  const [config, setConfig] = useState(null);
+  if (!config) return <SetupPanel onStart={setConfig} />;
+  return <GamePanel key={JSON.stringify(config)} config={config} onBack={() => setConfig(null)} />;
+}
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
