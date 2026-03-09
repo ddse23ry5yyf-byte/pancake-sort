@@ -278,6 +278,69 @@ function findBestNums(stack, selCount, burnt) {
   return { numbers: bestOrder, moves: bestMoves };
 }
 
+// ========== Claude API Integration ==========
+async function askClaudeForAdvice(stack, burnt, moves, minFree, mode, selectedNums, flipRule, selCount) {
+  const apiKey = localStorage.getItem('anthropic_api_key') || '';
+  if (!apiKey) throw new Error('APIキーが設定されていません');
+
+  const stackStr = stack.map((v, i) => {
+    const num = Math.abs(v);
+    const side = burnt ? (v > 0 ? '🔥上' : '✓下') : '';
+    return `${i+1}番目: ${num}${side}`;
+  }).join(', ');
+
+  const goalStr = burnt
+    ? '全て焦げ面(🔥)を下にして上から1,2,3...の順に並べる'
+    : '上から1,2,3...の順に並べる';
+  const modeStr = mode === 'free'
+    ? '自由モード（全パンケーキ操作可）'
+    : `選択モード（選択済み番号: ${selectedNums.length > 0 ? selectedNums.join(', ') : 'なし'}、選択枚数: ${selCount}）`;
+  const flipStr = { free:'制約なし(2枚以上)', '3plus':'3枚以上', '4plus':'4枚以上' }[flipRule];
+
+  const prompt = `パンケーキソートパズルを解くためのアドバイスをください。
+
+【現在の状態】
+スタック（上から順）: ${stackStr}
+操作済み手数: ${moves}手
+最小手数（自由操作）: ${minFree !== null && minFree >= 0 ? minFree + '手' : '不明'}
+
+【ゲーム設定】
+目標: ${goalStr}
+モード: ${modeStr}
+フリップルール: ${flipStr}
+バリアント: ${burnt ? '焦げパンケーキ（順番+表裏が条件）' : '通常パンケーキ（順番のみ）'}
+
+【パンケーキソートについて】
+- 先頭からk枚を一度にひっくり返す操作のみ可能
+- 目標は小さい番号を上、大きい番号を下に並べること${burnt ? '\n- 焦げパンケーキは焦げ面(🔥)が下になるようにする必要がある' : ''}
+
+次の一手として何番のパンケーキまでをひっくり返すべきか、理由と共に簡潔に日本語で教えてください。`;
+
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    },
+    body: JSON.stringify({
+      model: 'claude-opus-4-6',
+      max_tokens: 512,
+      messages: [{ role: 'user', content: prompt }]
+    })
+  });
+
+  if (!res.ok) {
+    let errMsg = `HTTP ${res.status}`;
+    try { const e = await res.json(); errMsg = e.error?.message || errMsg; } catch {}
+    throw new Error(errMsg);
+  }
+
+  const data = await res.json();
+  return data.content[0].text;
+}
+
 // ========== セットアップ画面 ==========
 function SetupPanel({ onStart }) {
   const [pancakeCount, setPancakeCount] = useState(7);
@@ -290,6 +353,13 @@ function SetupPanel({ onStart }) {
   const [assistMode, setAssistMode] = useState(true);
   const [minDifficulty, setMinDifficulty] = useState(3);
   const [error, setError] = useState("");
+  const [apiKey, setApiKey] = useState(() => localStorage.getItem('anthropic_api_key') || "");
+  const [showApiKey, setShowApiKey] = useState(false);
+
+  const handleApiKeyChange = (v) => {
+    setApiKey(v);
+    localStorage.setItem('anthropic_api_key', v);
+  };
 
   const stack = customStack || makeStack(pancakeCount);
 
@@ -466,6 +536,24 @@ function SetupPanel({ onStart }) {
 
         {error && <div style={{ color:"#ff6b6b", fontSize:"11px", textAlign:"center" }}>{error}</div>}
 
+        {/* Claude API Key */}
+        <div>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:"7px" }}>
+            <div style={{ fontSize:"10px", letterSpacing:"3px", color:"#555" }}>CLAUDE API KEY <span style={{ color:"#7d5fff", fontSize:"8px" }}>（オプション）</span></div>
+            <button onClick={() => setShowApiKey(s => !s)} style={{ padding:"2px 7px", background:"transparent", border:"1px solid #333", color:"#555", fontSize:"8px", letterSpacing:"1px", cursor:"pointer", borderRadius:"2px" }}>{showApiKey ? "HIDE" : "SHOW"}</button>
+          </div>
+          <div style={{ position:"relative" }}>
+            <input
+              type={showApiKey ? "text" : "password"}
+              value={apiKey}
+              onChange={e => handleApiKeyChange(e.target.value)}
+              placeholder="sk-ant-..."
+              style={{ width:"100%", padding:"8px 10px", background:"rgba(125,95,255,0.05)", border:`1px solid ${apiKey ? "#7d5fff44" : "#333"}`, borderRadius:"4px", color:"#aaa", fontSize:"11px", fontFamily:"monospace", outline:"none", boxSizing:"border-box" }}
+            />
+          </div>
+          <div style={{ fontSize:"8px", color:"#444", marginTop:"4px" }}>設定するとゲーム中にClaudeへ戦略を質問できます</div>
+        </div>
+
         <button onClick={handleStart} style={{ padding:"13px", background:"transparent", border:"1px solid #fff", color:"#fff", fontSize:"12px", letterSpacing:"4px", cursor:"pointer", borderRadius:"2px" }}>START</button>
       </div>
     </div>
@@ -493,6 +581,10 @@ function GamePanel({ config, onBack }) {
   const [assistK, setAssistK] = useState(null); // 自由モード: k / 数字選択: num
   const [selectHistory, setSelectHistory] = useState([]); // 選択フェーズの履歴
   const [selectInitialStack, setSelectInitialStack] = useState([...config.stack]); // 選択フェーズ開始時の盤面
+  const [claudeAdvice, setClaudeAdvice] = useState(null);
+  const [claudeLoading, setClaudeLoading] = useState(false);
+  const [claudeError, setClaudeError] = useState(null);
+  const [showClaude, setShowClaude] = useState(false);
 
   useEffect(() => {
     setMinFree(null); // 計算中リセット
@@ -597,6 +689,27 @@ function GamePanel({ config, onBack }) {
     setMoves(m => m-1);
   };
 
+  const handleAskClaude = async () => {
+    if (claudeLoading) return;
+    if (!localStorage.getItem('anthropic_api_key')) {
+      setClaudeError('セットアップ画面でAPIキーを設定してください');
+      setShowClaude(true);
+      return;
+    }
+    setClaudeLoading(true);
+    setClaudeError(null);
+    setClaudeAdvice(null);
+    setShowClaude(true);
+    try {
+      const advice = await askClaudeForAdvice(stack, burnt, moves, minFree, mode, selectedNums, flipRule, selCount);
+      setClaudeAdvice(advice);
+    } catch(e) {
+      setClaudeError(e.message);
+    } finally {
+      setClaudeLoading(false);
+    }
+  };
+
   const isClickable = (idx) => {
     if (flipping !== null) return false;
     const k = idx + 1;
@@ -693,6 +806,27 @@ function GamePanel({ config, onBack }) {
           <span style={{ fontSize:"9px", color:assistOn?"#ffd32a":"#444", letterSpacing:"1px" }}>
             {assistOn ? (assistK ? `→ ${mode==="free"?`k=${assistK}`:`数字 ${assistK}`}` : "最適解を探索中...") : "OFF"}
           </span>
+        </div>
+      )}
+
+      {/* Ask Claude */}
+      {phase === "play" && (
+        <div style={{ marginBottom:"10px", zIndex:1, textAlign:"center" }}>
+          <button onClick={handleAskClaude} style={{ padding:"4px 12px", background:"transparent", border:`1px solid ${showClaude?"#c56cf0":"#444"}`, color:showClaude?"#c56cf0":"#666", fontSize:"9px", letterSpacing:"3px", cursor:"pointer", borderRadius:"2px" }}>
+            {claudeLoading ? "ASKING CLAUDE..." : showClaude ? "HIDE CLAUDE" : "ASK CLAUDE"}
+          </button>
+          {showClaude && (
+            <div style={{ marginTop:"6px", padding:"8px 12px", border:"1px solid #c56cf022", borderRadius:"4px", background:"#c56cf006", display:"inline-block", maxWidth:"340px", textAlign:"left" }}>
+              {claudeLoading && <div style={{ color:"#c56cf088", fontSize:"9px", letterSpacing:"2px" }}>Claudeが考えています...</div>}
+              {claudeError && <div style={{ color:"#ff6b6b", fontSize:"10px" }}>{claudeError}</div>}
+              {claudeAdvice && (
+                <>
+                  <div style={{ color:"#c56cf088", fontSize:"8px", letterSpacing:"2px", marginBottom:"5px" }}>CLAUDE SAYS</div>
+                  <div style={{ color:"#ccc", fontSize:"11px", lineHeight:"1.6", whiteSpace:"pre-wrap" }}>{claudeAdvice}</div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 
